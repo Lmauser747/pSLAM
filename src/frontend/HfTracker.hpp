@@ -152,7 +152,7 @@ private:
         size_t bufH,
         int maxIters,
         Eigen::Vector2f &ptEst,
-        float &madError) const;
+        float &madError, bool computeMad) const;
 
     // Matches the new feature to a feature in the previous frame using IC-LK
     bool alignFeatureICLK(TrackedFeature<RADIUS> &feature, const uint8_t *curBuffer, Eigen::Vector2f &ptEst);

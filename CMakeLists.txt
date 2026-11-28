@@ -18,10 +18,28 @@ if(CMAKE_GENERATOR STREQUAL "Ninja")
     endif()
 endif()
 
-if(MSVC)
-    add_compile_options(/W4 /permissive-)
+include(CheckCXXCompilerFlag)
+include(CheckIPOSupported)
+
+add_compile_options(-Wall -Wextra -Wpedantic -Wconversion -Wshadow)
+
+check_cxx_compiler_flag("-march=native" COMPILER_SUPPORTS_MARCH_NATIVE)
+if(COMPILER_SUPPORTS_MARCH_NATIVE)
+    add_compile_options($<$<CONFIG:Release>:-march=native>)
 else()
-    add_compile_options(-Wall -Wextra -Wpedantic -Wconversion -Wshadow)
+    check_cxx_compiler_flag("-mcpu=native" COMPILER_SUPPORTS_MCPU_NATIVE)
+    if(COMPILER_SUPPORTS_MCPU_NATIVE)
+        add_compile_options($<$<CONFIG:Release>:-mcpu=native>)
+    endif()
+endif()
+
+add_compile_options(
+    $<$<CONFIG:Release>:-fno-math-errno>
+)
+
+check_ipo_supported(RESULT POOL_SLAM_IPO_SUPPORTED)
+if(POOL_SLAM_IPO_SUPPORTED)
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
 endif()
 
 find_package(Threads REQUIRED)

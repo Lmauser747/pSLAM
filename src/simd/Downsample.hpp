@@ -2,8 +2,6 @@
 
 #include <cstdint>
 #include <cstddef>
-#include <array>
-#include <utility>
 
 #include <simde/arm/neon.h>
 #include <simde/arm/neon/add.h>
@@ -23,7 +21,6 @@
 #include <simde/arm/neon/types.h>
 
 #include "frontend/HfTracker.hpp"
-#include "simd/Utils.hpp"
 
 namespace PoolSLAM{
 

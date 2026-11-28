@@ -9,6 +9,7 @@
 
 #include "frontend/HfTracker.hpp"
 #include "simd/Downsample.hpp"
+#include "simd/Iclk.hpp"
 #include "CoreTypes.hpp"
 
 namespace PoolSLAM{
@@ -24,6 +25,7 @@ float HfTracker::trackExistingFeatures(const uint8_t *curBuffer, const Eigen::Ma
     float meanDisplacement = 0.0f;
     // Run IC-LK if we have previous features to track
     if(!activeFeatures.empty()){
+        // Rotation prior to guess new positon of features
         Eigen::Matrix3f prior = K * R.transpose() * KInv;
 
         size_t survivorCount = 0;
@@ -81,6 +83,7 @@ void HfTracker::downsampleLevel(const uint8_t *src, size_t srcW, size_t srcH, ui
     for(size_t y = 0; y < srcH; y++){
         const uint8_t *rowPtr = src + y * srcW;
         uint16_t *scratchRow = pyrBlurScratch.data() + y * dstW;
+
         for(size_t x = 0; x < dstW; x += xEdgeStep){
             const int cx = static_cast<int>(x * 2);
             const int xm2 = std::clamp(cx - 2, 0, maxX);
@@ -93,6 +96,7 @@ void HfTracker::downsampleLevel(const uint8_t *src, size_t srcW, size_t srcH, ui
             );
         }
     }
+
 
     // Blur only even columns needed for 2x horizontal decimation
     for(size_t y = 0; y < srcH; y++){
@@ -120,6 +124,7 @@ void HfTracker::downsampleLevel(const uint8_t *src, size_t srcW, size_t srcH, ui
         }
     }
 
+    
     for(size_t y = 0; y < dstH; y += yEdgeStep){
         const int cy = static_cast<int>(y * 2);
         const uint16_t *rm2 = pyrBlurScratch.data() + static_cast<size_t>(std::clamp(cy - 2, 0, maxY)) * dstW;
@@ -242,7 +247,7 @@ bool HfTracker::alignPatchICLK(
     size_t bufH,
     int maxIters,
     Eigen::Vector2f &ptEst,
-    float &madError) const{
+    float &madError, bool computeMad) const{
     const double ptLower = RADIUS + 1;
     const double ptUpperX = static_cast<double>(bufW) - RADIUS - 2;
     const double ptUpperY = static_cast<double>(bufH) - RADIUS - 2;
@@ -258,21 +263,37 @@ bool HfTracker::alignPatchICLK(
         float bX = 0.0f;
         float bY = 0.0f;
 
-        // START VECTORIZE
-        for(int dy = -RADIUS; dy <= RADIUS; dy++){
-            for(int dx = -RADIUS; dx <= RADIUS; dx++){
-                size_t idx = static_cast<size_t>((dy + RADIUS) * TrackedFeature<RADIUS>::PATCH_SIZE + (dx + RADIUS));
-                const Eigen::Vector2f offset{dx, dy};
+        #ifdef POOL_SLAM_SIMD
+        if constexpr(RADIUS == 5){
+            const float x0F = std::floor(ptEst.x());
+            const float y0F = std::floor(ptEst.y());
+            const float fx = ptEst.x() - x0F;
+            const float fy = ptEst.y() - y0F;
+            const uint8_t *topLeft = curBuffer +
+                (static_cast<size_t>(y0F) - static_cast<size_t>(RADIUS)) * bufW +
+                (static_cast<size_t>(x0F) - static_cast<size_t>(RADIUS));
+            if(computeMad){
+                simd::patchICLKStep11<true>(topLeft, bufW, fx, fy, patch.data(), xGrad.data(), yGrad.data(), madError, bX, bY);
+            }else{
+                simd::patchICLKStep11<false>(topLeft, bufW, fx, fy, patch.data(), xGrad.data(), yGrad.data(), madError, bX, bY);
+            }
+        }else
+        #endif
+        {
+            for(int dy = -RADIUS; dy <= RADIUS; dy++){
+                for(int dx = -RADIUS; dx <= RADIUS; dx++){
+                    size_t idx = static_cast<size_t>((dy + RADIUS) * TrackedFeature<RADIUS>::PATCH_SIZE + (dx + RADIUS));
+                    const Eigen::Vector2f offset{dx, dy};
 
-                float sampleI = bilinearFloatStride(curBuffer, bufW, ptEst + offset);
-                float diff = sampleI - static_cast<float>(patch[idx]);
-                madError += std::abs(diff);
+                    float sampleI = bilinearFloatStride(curBuffer, bufW, ptEst + offset);
+                    float diff = sampleI - static_cast<float>(patch[idx]);
+                    madError += std::abs(diff);
 
-                bX += static_cast<float>(xGrad[idx]) * diff;
-                bY += static_cast<float>(yGrad[idx]) * diff;
+                    bX += static_cast<float>(xGrad[idx]) * diff;
+                    bY += static_cast<float>(yGrad[idx]) * diff;
+                }
             }
         }
-        // END VECTORIZE
 
         Eigen::Vector2f b = {bX, bY};
 
@@ -296,7 +317,7 @@ bool HfTracker::alignPatchICLK(
 bool HfTracker::alignFeatureICLK(TrackedFeature<5> &feature, const uint8_t *curBuffer, Eigen::Vector2f &ptEst){
     float madError = 0.0f;
     if(!alignPatchICLK(feature.patch, feature.xGrad, feature.yGrad, feature.HInv,
-                       curBuffer, wImage, hImage, ICLK_ITERS, ptEst, madError)){
+                       curBuffer, wImage, hImage, ICLK_ITERS, ptEst, madError, true)){
         return false;
     }
 
@@ -338,7 +359,7 @@ bool HfTracker::alignFeaturePyramidICLK(TrackedFeature<RADIUS> &feature, const u
 
             float coarseMad = 0.0f;
             if(!alignPatchICLK(coarsePatch, coarseXGrad, coarseYGrad, coarseHInv,
-                               curPyr.levels[uLvl].data(), lvlW, lvlH, ICLK_COARSE_ITERS, ptEstL, coarseMad)){
+                               curPyr.levels[uLvl].data(), lvlW, lvlH, ICLK_COARSE_ITERS, ptEstL, coarseMad, false)){
                 continue;
             }
 
